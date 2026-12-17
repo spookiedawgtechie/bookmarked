@@ -14,6 +14,7 @@ import {
 import { BookCover } from '../../components/BookCover';
 import { notify } from '../../lib/alert';
 import { getAllBooks, getAllReadingHistory, getAllSessions, logProgress } from '../../lib/db';
+import { perfMark } from '../../lib/perf';
 import { latestCompletedByBook } from '../../lib/readings';
 import {
   gridCoverWidth,
@@ -185,9 +186,15 @@ export default function Shelf() {
   const [saving, setSaving] = useState(false);
 
   const refresh = useCallback(() => {
-    getAllBooks(db).then(setBooks);
-    getAllReadingHistory(db).then(setReadingHistory);
-    getAllSessions(db).then(setSessions);
+    perfMark('shelf:query-start');
+    Promise.all([getAllBooks(db), getAllReadingHistory(db), getAllSessions(db)]).then(
+      ([nextBooks, nextHistory, nextSessions]) => {
+        setBooks(nextBooks);
+        setReadingHistory(nextHistory);
+        setSessions(nextSessions);
+        perfMark('shelf:data-ready');
+      }
+    );
   }, [db]);
 
   useFocusEffect(refresh);

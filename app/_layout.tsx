@@ -1,3 +1,4 @@
+import '../lib/perf';
 import { router, Stack } from 'expo-router';
 import { SQLiteProvider, useSQLiteContext } from 'expo-sqlite';
 import { StatusBar } from 'expo-status-bar';
@@ -9,6 +10,7 @@ import {
   OnboardingModal,
 } from '../components/OnboardingModal';
 import { getAppSetting, migrate, setAppSetting } from '../lib/db';
+import { perfMark } from '../lib/perf';
 import {
   CURRENT_RELEASE,
   LAST_SEEN_RELEASE_KEY,
@@ -49,6 +51,7 @@ function useSingleWebTab(attempt: number): TabGateState {
             setState('blocked');
             return;
           }
+          perfMark('gate:web-lock-acquired');
           setState('ready');
           await new Promise<void>((resolve) => {
             releaseLock = resolve;
@@ -254,11 +257,19 @@ export default function RootLayout() {
     );
   }
 
+  perfMark('db:open-requested');
   return (
-    <SQLiteProvider databaseName="bookmarked.db" onInit={migrate}>
+    <SQLiteProvider databaseName="bookmarked.db" onInit={timedMigrate}>
       <DatabaseThemeRoot />
     </SQLiteProvider>
   );
+}
+
+async function timedMigrate(db: Parameters<typeof migrate>[0]): Promise<void> {
+  // onInit runs after SQLite-WASM has loaded and the database file is open.
+  perfMark('db:opened');
+  await migrate(db);
+  perfMark('db:migrated');
 }
 
 function DatabaseThemeRoot() {
