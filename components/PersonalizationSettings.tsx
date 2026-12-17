@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { notify } from '../lib/alert';
 import { getAppSetting, setAppSetting } from '../lib/db';
-import { EVENING_TONIGHT_KEY, eveningTonightEnabled } from '../lib/tonight';
 import {
   PALETTES,
   useTheme,
@@ -34,7 +33,6 @@ export function PersonalizationSettings({ refreshToken = 0 }: { refreshToken?: n
   const [savedName, setSavedName] = useState('');
   const [savingTheme, setSavingTheme] = useState(false);
   const [savingName, setSavingName] = useState(false);
-  const [eveningTonight, setEveningTonight] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -51,28 +49,7 @@ export function PersonalizationSettings({ refreshToken = 0 }: { refreshToken?: n
     };
   }, [db, refreshToken]);
 
-  useEffect(() => {
-    let active = true;
-    getAppSetting(db, EVENING_TONIGHT_KEY)
-      .then((value) => {
-        if (active) setEveningTonight(eveningTonightEnabled(value));
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [db, refreshToken]);
 
-  async function chooseEveningTonight(next: boolean) {
-    if (next === eveningTonight) return;
-    setEveningTonight(next);
-    try {
-      await setAppSetting(db, EVENING_TONIGHT_KEY, next ? 'on' : 'off');
-    } catch {
-      setEveningTonight(!next);
-      notify('Setting not saved', 'Please try again.');
-    }
-  }
 
   async function choosePalette(next: PaletteId) {
     if (savingTheme || next === palette) return;
@@ -162,33 +139,6 @@ export function PersonalizationSettings({ refreshToken = 0 }: { refreshToken?: n
         })}
       </View>
 
-      <Text style={styles.label}>Evening launch</Text>
-      <Text style={styles.help}>
-        From 8 pm to 4 am, opening Bookmarked goes straight to Tonight to log the page you reached.
-      </Text>
-      <View style={styles.modeGrid}>
-        {[
-          { value: true, label: 'Open Tonight', detail: 'Quick nightly log' },
-          { value: false, label: 'Open Shelf', detail: 'Always start on Shelf' },
-        ].map((option) => {
-          const selected = option.value === eveningTonight;
-          return (
-            <Pressable
-              key={option.label}
-              style={[styles.modeChip, selected && styles.selectedChip]}
-              onPress={() => void chooseEveningTonight(option.value)}
-              accessibilityRole="radio"
-              accessibilityState={{ checked: selected }}
-              accessibilityLabel={`Evening launch: ${option.label}, ${option.detail}`}
-            >
-              <Text style={[styles.modeTitle, selected && styles.selectedText]}>
-                {option.label}
-              </Text>
-              <Text style={styles.modeDetail}>{option.detail}</Text>
-            </Pressable>
-          );
-        })}
-      </View>
 
       <Text style={styles.label}>Recap name</Text>
       <Text style={styles.help}>

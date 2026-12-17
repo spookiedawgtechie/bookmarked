@@ -1,9 +1,10 @@
 import { SymbolView } from 'expo-symbols';
 import type { ColorValue } from 'react-native';
 
-export type TabIconName = 'shelf' | 'search' | 'stats';
+export type TabIconName = 'tonight' | 'shelf' | 'search' | 'stats';
 
 const SYMBOLS = {
+  tonight: { ios: 'moon', android: 'bedtime', web: 'bedtime' },
   shelf: { ios: 'books.vertical', android: 'library_books', web: 'library_books' },
   search: { ios: 'magnifyingglass', android: 'search', web: 'search' },
   stats: { ios: 'chart.bar', android: 'bar_chart', web: 'bar_chart' },

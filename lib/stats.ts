@@ -89,3 +89,26 @@ export function currentStreakDays(sessions: ReadingSession[]): number {
   }
   return streak;
 }
+
+// Pages logged on each of the last `days` calendar days, oldest first and
+// ending today — the small bar row on the Tonight home.
+export function pagesPerRecentDay(
+  sessions: ReadingSession[],
+  days: number,
+  now: Date = new Date()
+): { key: string; date: Date; pages: number }[] {
+  const byDay = new Map<string, number>();
+  for (const s of sessions) {
+    const key = dateKey(new Date(s.loggedAt));
+    byDay.set(key, (byDay.get(key) ?? 0) + sessionPages(s));
+  }
+  const result: { key: string; date: Date; pages: number }[] = [];
+  for (let offset = days - 1; offset >= 0; offset -= 1) {
+    const date = new Date(now);
+    date.setHours(12, 0, 0, 0);
+    date.setDate(date.getDate() - offset);
+    const key = dateKey(date);
+    result.push({ key, date, pages: byDay.get(key) ?? 0 });
+  }
+  return result;
+}

@@ -16,6 +16,7 @@ import {
   parsePageEntry,
   startOfLocalDayIso,
 } from '../lib/tonight';
+import { pagesPerRecentDay } from '../lib/stats';
 import { NodeSQLiteAdapter } from './sqlite';
 
 test('page entry accepts forward progress and flags the finishing page', () => {
@@ -157,4 +158,44 @@ test('reaching the last page from Tonight finishes the book and drops it from th
   const finished = (await getAllBooks(db)).find((b) => b.id === book.id)!;
   assert.equal(finished.status, 'read');
   assert.equal(finished.currentPage, 200);
+});
+
+test('setting a book aside leaves Tonight but keeps its page and history', async () => {
+  const adapter = await libraryWithBooks();
+  const db = adapter.asDatabase();
+  const [book] = await getCurrentlyReading(db);
+  await logProgress(db, book.id, 0, 88);
+
+  await setStatus(db, book.id, 'want');
+  assert.ok(!(await getCurrentlyReading(db)).some((b) => b.id === book.id));
+  const aside = (await getAllBooks(db)).find((b) => b.id === book.id)!;
+  assert.equal(aside.status, 'want');
+  assert.equal(aside.currentPage, 88);
+  assert.equal((await getAllSessions(db)).filter((s) => s.bookId === book.id).length, 1);
+
+  // Picking it back up resumes from the same page.
+  await setStatus(db, book.id, 'reading');
+  const resumed = (await getCurrentlyReading(db)).find((b) => b.id === book.id)!;
+  assert.equal(resumed.currentPage, 88);
+});
+
+test('pages per recent day covers the last seven days, oldest first', () => {
+  const now = new Date(2027, 0, 7, 22, 30);
+  const at = (day: number, hour = 22) => new Date(2027, 0, day, hour).toISOString();
+  const session = (day: number, from: number, to: number) => ({
+    id: day * 100 + from,
+    bookId: 1,
+    readingId: 1,
+    fromPage: from,
+    toPage: to,
+    loggedAt: at(day),
+  });
+  const days = pagesPerRecentDay(
+    [session(7, 10, 30), session(7, 30, 25), session(5, 0, 12), session(1, 0, 99)] as never,
+    7,
+    now
+  );
+  assert.equal(days.length, 7);
+  assert.equal(days[0].key, '2027-01-01');
+  assert.deepEqual(days.map((d) => d.pages), [99, 0, 0, 0, 12, 0, 20]);
 });

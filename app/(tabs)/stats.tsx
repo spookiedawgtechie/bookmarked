@@ -211,7 +211,7 @@ export default function Stats() {
         visible={onboardingOpen}
         onStart={() => {
           setOnboardingOpen(false);
-          router.push('/search');
+          router.push('/library');
         }}
         onSkip={() => setOnboardingOpen(false)}
       />

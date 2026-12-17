@@ -4,7 +4,6 @@ import { SQLiteProvider, useSQLiteContext } from 'expo-sqlite';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { EveningLaunch } from '../components/EveningLaunch';
 import { WhatsNewModal } from '../components/WhatsNewModal';
 import {
   ONBOARDING_COMPLETE_KEY,
@@ -173,7 +172,7 @@ function StartupExperienceGate() {
         setAppSetting(db, LAST_SEEN_RELEASE_KEY, CURRENT_RELEASE.id),
       ]);
       setVisible(null);
-      if (openSearch) router.push('/search');
+      if (openSearch) router.push('/library');
     } catch {
       setError('Could not save this choice. Please try again.');
     } finally {
@@ -301,7 +300,6 @@ function ThemedNavigator() {
         <Stack.Screen name="tonight" options={{ title: 'Tonight' }} />
       </Stack>
       <StartupExperienceGate />
-      <EveningLaunch />
     </>
   );
 }

@@ -7,6 +7,8 @@ import type { TabIconName } from './TabIcon';
 // The same Material icons as inline SVG paths cost a few hundred bytes.
 // Paths: Material Icons (Apache License 2.0).
 const PATHS: Record<TabIconName, string> = {
+  tonight:
+    'M12.34 2.02C6.59 1.82 2 6.42 2 12c0 5.52 4.48 10 10 10 3.71 0 6.93-2.02 8.66-5.02-7.51-.25-12.09-8.43-8.32-14.96z',
   shelf:
     'M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9H9V9h10v2zm-4 4H9v-2h6v2zm4-8H9V5h10v2z',
   search:

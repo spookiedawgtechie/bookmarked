@@ -1,9 +1,10 @@
-import Slider from '@expo/ui/community/slider';
-import { Link, router, useFocusEffect } from 'expo-router';
+import { Image } from 'expo-image';
+import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -11,543 +12,599 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BookCover } from '../../components/BookCover';
+import { Fade } from '../../components/Fade';
+import { LogSheet, type LogResult } from '../../components/LogSheet';
+import { TabIcon } from '../../components/TabIcon';
 import { notify } from '../../lib/alert';
-import { getAllBooks, getAllReadingHistory, getAllSessions, logProgress } from '../../lib/db';
-import { perfMark } from '../../lib/perf';
-import { latestCompletedByBook } from '../../lib/readings';
 import {
-  gridCoverWidth,
-  isDesktopWidth,
-  libraryContentStyle,
-  libraryGridColumns,
-} from '../../lib/layout';
-import { currentStreakDays, pagesInLastDays, pagesInYear } from '../../lib/stats';
+  getAllReadingHistory,
+  getAllSessions,
+  getCurrentlyReading,
+  getPagesLoggedSince,
+  setStatus,
+} from '../../lib/db';
+import { plural } from '../../lib/format';
+import { coverRequestUrl } from '../../lib/openlibrary';
+import { perfMark } from '../../lib/perf';
+import { currentStreakDays, pagesInLastDays, pagesInYear, pagesPerRecentDay } from '../../lib/stats';
+import { startOfLocalDayIso } from '../../lib/tonight';
 import { useTheme, useThemedStyles, type ThemeColors } from '../../lib/theme';
 import type { Book, ReadingSession } from '../../lib/types';
 
-const GRID_GAP = 10;
-// Home rows sit inside cards (screen padding 16 + card padding 12 per side),
-// so thumbs are sized to fill the card interior exactly. Sizes come from
-// useWindowDimensions (not module-scope Dimensions.get) so web resizes and
-// orientation changes recompute the grid.
-const CARD_PAD = 12;
+const CONTENT_MAX = 520;
+const SIDE_GAP = 22;
+const BACKDROP_HEIGHT = 560;
 
-function coverMetrics(windowWidth: number) {
-  const columns = libraryGridColumns(windowWidth);
-  const coverW = gridCoverWidth(
-    windowWidth,
-    columns,
-    32 + CARD_PAD * 2,
-    GRID_GAP
-  );
-  return {
-    columns,
-    coverSize: { width: coverW, height: Math.floor(coverW * 1.5) },
-  };
-}
+type Toast = { text: string; bookId?: number } | null;
 
-function progressPct(book: Book): number | null {
+function percent(book: Book): number | null {
   if (!book.totalPages || book.totalPages <= 0) return null;
-  return Math.round((book.currentPage / book.totalPages) * 100);
+  return Math.min(100, Math.round((book.currentPage / book.totalPages) * 100));
 }
 
-function CoverThumb({
-  book,
-  coverSize,
-  showRating,
-}: {
-  book: Book;
-  coverSize: { width: number; height: number };
-  showRating?: boolean;
-}) {
-  const styles = useThemedStyles(createStyles);
-  return (
-    <Link href={{ pathname: '/book/[id]', params: { id: String(book.id) } }} asChild>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`${book.title} by ${book.author || 'unknown author'}${
-          showRating && book.rating !== null ? `, rated ${book.rating} out of 10` : ''
-        }`}
-        accessibilityHint="Opens book details"
-      >
-        <BookCover
-          uri={book.coverUrl}
-          title={book.title}
-          style={[styles.thumb, coverSize]}
-          showTitleFallback
-          fallbackTextStyle={styles.thumbPlaceholderText}
-        />
-        {showRating && book.rating !== null && (
-          <View style={styles.badge}>
-            <Text style={styles.badgeText}>{book.rating}</Text>
-          </View>
-        )}
-      </Pressable>
-    </Link>
-  );
-}
-
-function HeroCard({
-  book,
-  desktop,
-  onLog,
-}: {
-  book: Book;
-  desktop: boolean;
-  onLog: (b: Book) => void;
-}) {
-  const styles = useThemedStyles(createStyles);
-  const pct = progressPct(book);
-  return (
-    <Pressable
-      style={[styles.hero, desktop && styles.heroDesktop]}
-      onPress={() => router.push({ pathname: '/book/[id]', params: { id: String(book.id) } })}
-      accessibilityRole="button"
-      accessibilityLabel={`${book.title} by ${book.author || 'unknown author'}${
-        pct !== null ? `, page ${book.currentPage} of ${book.totalPages}, ${pct} percent` : ''
-      }`}
-      accessibilityHint="Opens book details"
-    >
-      <BookCover
-        uri={book.coverUrl}
-        title={book.title}
-        style={styles.heroCover}
-        showTitleFallback
-        fallbackTextStyle={styles.thumbPlaceholderText}
-      />
-      <View style={styles.heroBody}>
-        <Text style={styles.heroTitle} numberOfLines={2}>
-          {book.title}
-        </Text>
-        <Text style={styles.heroAuthor} numberOfLines={1}>
-          {book.author}
-        </Text>
-        {pct !== null && (
-          <>
-            <View style={styles.heroTrack}>
-              <View style={[styles.heroFill, { width: `${pct}%` }]} />
-            </View>
-            <Text style={styles.heroMeta}>
-              Page {book.currentPage} of {book.totalPages} · {pct}%
-            </Text>
-          </>
-        )}
-        {book.totalPages ? (
-          <Pressable
-            style={styles.logBtn}
-            onPress={(event) => {
-              event.stopPropagation();
-              onLog(book);
-            }}
-            accessibilityRole="button"
-            accessibilityLabel={`Log progress for ${book.title}`}
-          >
-            <Text style={styles.logBtnText}>Log progress</Text>
-          </Pressable>
-        ) : (
-          <Text style={styles.heroMeta}>Tap to set the page count</Text>
-        )}
-      </View>
-    </Pressable>
-  );
-}
-
-function RowHeader({ label, accent, href }: { label: string; accent: string; href?: string }) {
-  const styles = useThemedStyles(createStyles);
-  return (
-    <View style={styles.rowHeader}>
-      <Text style={[styles.sectionLabel, { color: accent }]}>{label}</Text>
-      {href && (
-        <Link href={href} asChild>
-          <Pressable hitSlop={8} accessibilityRole="button" accessibilityLabel={`See all ${label}`}>
-            <Text style={styles.seeAll}>See all →</Text>
-          </Pressable>
-        </Link>
-      )}
-    </View>
-  );
-}
-
-export default function Shelf() {
+// Tonight: the home screen. The books in progress sit in a cover carousel;
+// tap the middle cover (or Log) to record the page you reached.
+export default function TonightHome() {
   const db = useSQLiteContext();
-  const { colors } = useTheme();
+  const { colors, resolvedMode } = useTheme();
   const styles = useThemedStyles(createStyles);
-  const { width } = useWindowDimensions();
-  const { columns, coverSize } = coverMetrics(width);
-  const desktop = isDesktopWidth(width);
-  const [books, setBooks] = useState<Book[]>([]);
-  const [readingHistory, setReadingHistory] = useState<Book[]>([]);
+  const insets = useSafeAreaInsets();
+  const { width: windowWidth } = useWindowDimensions();
+  const width = Math.min(windowWidth, CONTENT_MAX);
+
+  const [reading, setReading] = useState<Book[] | null>(null);
   const [sessions, setSessions] = useState<ReadingSession[]>([]);
+  const [finishedThisYear, setFinishedThisYear] = useState(0);
+  const [today, setToday] = useState<Map<number, number>>(new Map());
+  const [index, setIndex] = useState(0);
   const [logBook, setLogBook] = useState<Book | null>(null);
-  const [logPage, setLogPage] = useState(0);
-  // Guards double-tap on Save: a second logProgress with the same stale
-  // fromPage would insert a duplicate session row and inflate page stats.
-  const [saving, setSaving] = useState(false);
+  const [menuBook, setMenuBook] = useState<Book | null>(null);
+  const [toast, setToast] = useState<Toast>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const year = new Date().getFullYear();
 
   const refresh = useCallback(() => {
     perfMark('shelf:query-start');
-    Promise.all([getAllBooks(db), getAllReadingHistory(db), getAllSessions(db)]).then(
-      ([nextBooks, nextHistory, nextSessions]) => {
-        setBooks(nextBooks);
-        setReadingHistory(nextHistory);
+    Promise.all([
+      getCurrentlyReading(db),
+      getAllSessions(db),
+      getAllReadingHistory(db),
+      getPagesLoggedSince(db, startOfLocalDayIso(new Date())),
+    ])
+      .then(([nextReading, nextSessions, history, nextToday]) => {
+        setReading(nextReading);
         setSessions(nextSessions);
+        setFinishedThisYear(
+          history.filter(
+            (b) => b.status === 'read' && b.finishedAt && new Date(b.finishedAt).getFullYear() === year
+          ).length
+        );
+        setToday(nextToday);
         perfMark('shelf:data-ready');
-      }
-    );
-  }, [db]);
+        perfMark('tonight:data-ready');
+      })
+      .catch(() => setReading([]));
+  }, [db, year]);
 
   useFocusEffect(refresh);
 
-  const reading = books
-    .filter((b) => b.status === 'reading')
-    .sort((a, b) =>
-      (b.updatedAt ?? b.startedAt ?? '').localeCompare(a.updatedAt ?? a.startedAt ?? '')
-    );
-  const want = books.filter((b) => b.status === 'want');
-  const completedReadings = readingHistory.filter((book) => book.status === 'read' && book.finishedAt);
-  const read = latestCompletedByBook(completedReadings)
-    .sort((a, b) => (b.finishedAt ?? '').localeCompare(a.finishedAt ?? ''));
-
-  const year = new Date().getFullYear();
-  const finishedThisYear = completedReadings.filter(
-    (b) => b.finishedAt && new Date(b.finishedAt).getFullYear() === year
+  useEffect(
+    () => () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    },
+    []
   );
-  const pagesThisYear = pagesInYear(sessions, year);
-  const streak = currentStreakDays(sessions);
-  const weekPages = pagesInLastDays(sessions, 7);
 
-  function openLog(book: Book) {
-    setLogBook(book);
-    setLogPage(book.currentPage);
+  const books = reading ?? [];
+  const current = books.length > 0 ? books[Math.min(index, books.length - 1)] : null;
+  const currentIndex = current ? books.indexOf(current) : 0;
+
+  const go = useCallback(
+    (step: number) => {
+      setIndex((i) => Math.max(0, Math.min(books.length - 1, Math.min(i, books.length - 1) + step)));
+    },
+    [books.length]
+  );
+
+  const pan = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 12 && Math.abs(g.dx) > Math.abs(g.dy),
+        onPanResponderRelease: (_, g) => {
+          if (g.dx < -40) go(1);
+          else if (g.dx > 40) go(-1);
+        },
+      }),
+    [go]
+  );
+
+  function showToast(next: Toast) {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast(next);
+    toastTimer.current = setTimeout(() => setToast(null), next?.bookId ? 5000 : 2800);
   }
 
-  async function saveLog() {
-    if (!logBook || saving) return;
-    setSaving(true);
+  function onSaved(result: LogResult) {
+    setLogBook(null);
+    if (result.finished) {
+      showToast({ text: `Finished ${result.book.title} · rate it ›`, bookId: result.book.id });
+    } else if (result.delta > 0) {
+      showToast({ text: `Saved · +${plural(result.delta, 'page')} tonight` });
+    } else {
+      showToast({ text: `Corrected to page ${result.page}` });
+    }
+    refresh();
+  }
+
+  async function setAside(book: Book) {
+    setMenuBook(null);
     try {
-      await logProgress(db, logBook.id, logBook.currentPage, logPage);
-      setLogBook(null);
+      // 'want' keeps current_page, so the place is kept for when you return.
+      await setStatus(db, book.id, 'want');
+      showToast({ text: `${book.title} set aside at page ${book.currentPage}` });
       refresh();
     } catch {
-      notify('Save failed', 'Your progress was not saved. Try again.');
-    } finally {
-      setSaving(false);
+      notify('Could not set aside', 'Nothing changed. Try again.');
     }
   }
 
+  // Carousel geometry: a centred cover with the neighbours peeking in.
+  const coverW = Math.min(176, Math.floor(width * 0.45));
+  const coverH = Math.round(coverW * 1.5);
+  const sideW = Math.round(coverW * 0.74);
+  const sideH = Math.round(sideW * 1.5);
+  const centerLeft = Math.round((width - coverW) / 2);
+
+  const weekPages = pagesInLastDays(sessions, 7);
+  const streak = currentStreakDays(sessions);
+  const days = pagesPerRecentDay(sessions, 7);
+  const maxDay = Math.max(1, ...days.map((d) => d.pages));
+  const pagesThisYear = pagesInYear(sessions, year);
+  const pct = current ? percent(current) : null;
+  const todayForCurrent = current ? today.get(current.id) ?? 0 : 0;
+  const dateLabel = new Date().toLocaleDateString(undefined, {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+  });
+
   return (
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={[libraryContentStyle, styles.pageContent]}
-    >
-      {books.length === 0 && (
-        <View style={styles.empty}>
-          <Text style={styles.emptyTitle}>Your shelf is empty</Text>
-          <Text style={styles.emptyText}>Head to the Search tab and add your first book.</Text>
+    <View style={styles.screen}>
+      {current?.coverUrl ? (
+        <View style={styles.backdrop} pointerEvents="none">
+          <Image
+            source={{ uri: coverRequestUrl(current.coverUrl) }}
+            style={[StyleSheet.absoluteFill, { opacity: resolvedMode === 'light' ? 0.35 : 0.55 }]}
+            contentFit="cover"
+            blurRadius={40}
+            cachePolicy="memory-disk"
+            transition={300}
+          />
+          <Fade color={colors.bg} height={BACKDROP_HEIGHT} />
         </View>
-      )}
+      ) : null}
 
-      {sessions.length > 0 && (
-        <View style={styles.paceRow}>
-          <Text style={styles.paceText}>
-            {streak > 0 ? `🔥 ${streak} day${streak === 1 ? '' : 's'}` : 'No streak yet'}
-          </Text>
-          <Text style={styles.paceText}>{weekPages} pages this week</Text>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingTop: insets.top + 16 }]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.header}>
+          <View style={styles.headerText}>
+            <Text style={styles.date}>{dateLabel}</Text>
+            <Text style={styles.h1} accessibilityRole="header">
+              Tonight
+            </Text>
+          </View>
+          <Pressable
+            style={styles.iconBtn}
+            onPress={() => router.push('/library')}
+            accessibilityRole="button"
+            accessibilityLabel="Search your library"
+          >
+            <TabIcon name="search" color={colors.text} />
+          </Pressable>
         </View>
-      )}
 
-      {reading.length > 0 && (
+        {reading === null ? (
+          <View style={{ height: coverH + 140 }} />
+        ) : current === null ? (
+          <View style={styles.empty}>
+            <Text style={styles.emptyTitle}>Nothing in progress</Text>
+            <Text style={styles.emptyText}>
+              Start a book from your Library and it will sit here, ready for tonight&apos;s page.
+            </Text>
+            <Pressable
+              style={styles.primaryBtn}
+              onPress={() => router.push('/library')}
+              accessibilityRole="button"
+            >
+              <Text style={styles.primaryBtnText}>Open Library</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <>
+            <View style={[styles.carousel, { height: coverH }]} {...pan.panHandlers}>
+              {books.map((book, i) => {
+                const offset = i - currentIndex;
+                if (Math.abs(offset) > 1) return null;
+                const center = offset === 0;
+                const w = center ? coverW : sideW;
+                const h = center ? coverH : sideH;
+                const left = center
+                  ? centerLeft
+                  : offset < 0
+                    ? centerLeft - SIDE_GAP - sideW
+                    : centerLeft + coverW + SIDE_GAP;
+                return (
+                  <Pressable
+                    key={book.id}
+                    onPress={() => (center ? setLogBook(book) : setIndex(i))}
+                    onLongPress={() =>
+                      router.push({ pathname: '/book/[id]', params: { id: String(book.id) } })
+                    }
+                    style={[
+                      styles.slot,
+                      { left, top: (coverH - h) / 2, width: w, height: h, opacity: center ? 1 : 0.5 },
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={center ? `Log tonight's page for ${book.title}` : `Show ${book.title}`}
+                    accessibilityHint={center ? 'Long press for book details' : undefined}
+                  >
+                    <BookCover
+                      uri={book.coverUrl}
+                      title={book.title}
+                      style={styles.cover}
+                      showTitleFallback
+                      fallbackTextStyle={styles.coverFallback}
+                    />
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View style={styles.info}>
+              <View style={styles.titleRow}>
+                <View style={styles.menuSpacer} />
+                <Text style={styles.title} numberOfLines={2}>
+                  {current.title}
+                </Text>
+                <Pressable
+                  style={styles.menuBtn}
+                  onPress={() => setMenuBook(current)}
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel={`More options for ${current.title}`}
+                >
+                  <Text style={styles.menuDots}>•••</Text>
+                </Pressable>
+              </View>
+              {current.author ? (
+                <Text style={styles.author} numberOfLines={1}>
+                  {current.author}
+                </Text>
+              ) : null}
+              {pct !== null ? (
+                <>
+                  <View style={styles.track}>
+                    <View style={[styles.fill, { width: `${pct}%` }]} />
+                  </View>
+                  <Text style={styles.progress}>
+                    Page {current.currentPage} of {current.totalPages} · {pct}%
+                    {todayForCurrent > 0 ? ` · +${todayForCurrent} today` : ''}
+                  </Text>
+                </>
+              ) : (
+                <Text style={styles.progress}>Page {current.currentPage}</Text>
+              )}
+            </View>
+
+            {books.length > 1 && (
+              <View style={styles.dots}>
+                {books.map((book, i) => (
+                  <Pressable
+                    key={book.id}
+                    style={styles.dotHit}
+                    onPress={() => setIndex(i)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Book ${i + 1} of ${books.length}: ${book.title}`}
+                    accessibilityState={{ selected: i === currentIndex }}
+                  >
+                    <View style={[styles.dot, i === currentIndex && styles.dotActive]} />
+                  </Pressable>
+                ))}
+              </View>
+            )}
+
+            <Pressable
+              style={styles.primaryBtn}
+              onPress={() => setLogBook(current)}
+              accessibilityRole="button"
+              accessibilityLabel={`Log tonight's page for ${current.title}`}
+            >
+              <Text style={styles.primaryBtnText}>Log tonight&apos;s page</Text>
+            </Pressable>
+          </>
+        )}
+
+        {sessions.length > 0 && (
+          <View style={styles.weekCard}>
+            <View>
+              <Text style={styles.weekTitle}>
+                {streak > 0 ? `${plural(streak, 'night')} in a row` : 'Start a streak tonight'}
+              </Text>
+              <Text style={styles.weekSub}>{weekPages} pages this week</Text>
+            </View>
+            <View
+              style={styles.bars}
+              accessible
+              accessibilityLabel={`Last 7 days: ${days.map((d) => d.pages).join(', ')} pages`}
+            >
+              {days.map((d, i) => (
+                <View key={d.key} style={styles.barCol}>
+                  <View
+                    style={[
+                      styles.bar,
+                      { height: Math.max(3, Math.round((d.pages / maxDay) * 26)) },
+                      i === days.length - 1 ? styles.barToday : d.pages === 0 && styles.barEmpty,
+                    ]}
+                  />
+                  <Text style={styles.barLabel}>
+                    {d.date.toLocaleDateString(undefined, { weekday: 'narrow' })}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          </View>
+        )}
+
+        {(finishedThisYear > 0 || pagesThisYear > 0) && (
+          <Pressable
+            style={styles.yearRow}
+            onPress={() => router.push(`/recap/${year}`)}
+            accessibilityRole="button"
+            accessibilityLabel={`Open ${year} recap: ${plural(finishedThisYear, 'book')}, ${pagesThisYear} pages`}
+          >
+            <Text style={styles.yearText}>
+              {year} · {plural(finishedThisYear, 'book')} · {pagesThisYear.toLocaleString()} pages
+            </Text>
+            <Text style={styles.yearLink}>Recap ›</Text>
+          </Pressable>
+        )}
+      </ScrollView>
+
+      {toast && (
         <Pressable
-          style={styles.tonightBtn}
-          onPress={() => router.push('/tonight')}
-          accessibilityRole="button"
-          accessibilityLabel="Tonight: log the page you reached"
+          style={[styles.toast, { top: insets.top + 12 }]}
+          onPress={() => {
+            setToast(null);
+            if (toast.bookId !== undefined) {
+              router.push({ pathname: '/book/[id]', params: { id: String(toast.bookId) } });
+            }
+          }}
+          accessibilityRole={toast.bookId !== undefined ? 'button' : 'text'}
+          accessibilityLiveRegion="polite"
         >
-          <Text style={styles.tonightBtnText}>Tonight · log the page you reached</Text>
-          <Text style={styles.tonightBtnArrow}>→</Text>
+          <Text style={styles.toastText} numberOfLines={1}>
+            {toast.text}
+          </Text>
         </Pressable>
       )}
 
-      {reading.length > 0 && (
-        <View style={styles.section}>
-          <RowHeader label="Currently Reading" accent={colors.green} />
-          <View style={styles.heroGrid}>
-            {reading.map((b) => (
-              <HeroCard key={b.id} book={b} desktop={desktop} onLog={openLog} />
-            ))}
-          </View>
-        </View>
-      )}
-
-      {books.length > 0 && reading.length === 0 && (
-        <View style={styles.section}>
-          <RowHeader label="Currently Reading" accent={colors.green} />
-          <Text style={styles.emptyText}>
-            Nothing in progress — pick something from Up next.
-          </Text>
-        </View>
-      )}
-
-      {want.length > 0 && (
-        <View style={styles.section}>
-          <RowHeader label="Up next" accent={colors.blue} href="/list/want" />
-          <View style={styles.rowCard}>
-            {want.slice(0, columns).map((b) => (
-              <CoverThumb key={b.id} book={b} coverSize={coverSize} />
-            ))}
-          </View>
-        </View>
-      )}
-
-      {read.length > 0 && (
-        <View style={styles.section}>
-          <RowHeader label="Recently finished" accent={colors.orange} href="/list/read" />
-          <View style={styles.rowCard}>
-            {read.slice(0, columns).map((b) => (
-              <CoverThumb key={b.id} book={b} coverSize={coverSize} showRating />
-            ))}
-          </View>
-        </View>
-      )}
-
-      {finishedThisYear.length > 0 && (
-        <Pressable
-          style={styles.yearStrip}
-          onPress={() => router.push(`/recap/${year}`)}
-          accessibilityRole="button"
-          accessibilityLabel={`Open ${year} recap, ${finishedThisYear.length} books, ${pagesThisYear} pages`}
-        >
-          <Text style={styles.yearStripText}>
-            {year} · {finishedThisYear.length}{' '}
-            {finishedThisYear.length === 1 ? 'book' : 'books'} · {pagesThisYear} pages →
-          </Text>
-        </Pressable>
-      )}
+      <LogSheet book={logBook} onClose={() => setLogBook(null)} onSaved={onSaved} />
 
       <Modal
-        visible={logBook !== null}
+        visible={menuBook !== null}
         transparent
-        animationType="slide"
-        onRequestClose={() => setLogBook(null)}
+        animationType="fade"
+        onRequestClose={() => setMenuBook(null)}
       >
-        <Pressable style={styles.modalOverlay} onPress={() => setLogBook(null)} accessible={false}>
-          <Pressable
-            style={styles.modalCard}
-            onPress={() => {}}
-            accessibilityViewIsModal
-            accessibilityLabel={logBook ? `Log progress for ${logBook.title}` : 'Log progress'}
-          >
-            {logBook && (
+        <Pressable style={styles.menuOverlay} onPress={() => setMenuBook(null)} accessible={false}>
+          <Pressable style={[styles.menuSheet, { marginBottom: insets.bottom + 16 }]} onPress={() => {}}>
+            {menuBook && (
               <>
-                <Text style={styles.modalTitle} numberOfLines={1}>
-                  {logBook.title}
+                <Text style={styles.menuTitle} numberOfLines={1}>
+                  {menuBook.title}
                 </Text>
-                <Text style={styles.modalMeta}>
-                  Page {logPage} of {logBook.totalPages}
-                  {logBook.totalPages
-                    ? ` · ${Math.round((logPage / logBook.totalPages) * 100)}%`
-                    : ''}
-                </Text>
-                <View
-                  accessible
-                  accessibilityRole="adjustable"
-                  accessibilityLabel="Current page"
-                  accessibilityValue={{ min: 0, max: logBook.totalPages ?? 1, now: logPage }}
-                  accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-                  onAccessibilityAction={(event) =>
-                    setLogPage((current) =>
-                      Math.max(
-                        0,
-                        Math.min(
-                          logBook.totalPages ?? 1,
-                          current + (event.nativeEvent.actionName === 'increment' ? 1 : -1)
-                        )
-                      )
-                    )
-                  }
+                <Pressable
+                  style={styles.menuItem}
+                  onPress={() => {
+                    const id = menuBook.id;
+                    setMenuBook(null);
+                    router.push({ pathname: '/book/[id]', params: { id: String(id) } });
+                  }}
+                  accessibilityRole="button"
                 >
-                  <Slider
-                    style={{ width: '100%', height: 40 }}
-                    minimumValue={0}
-                    maximumValue={logBook.totalPages ?? 1}
-                    step={1}
-                    value={logPage}
-                    onValueChange={(v: number) => setLogPage(Math.round(v))}
-                    minimumTrackTintColor={colors.green}
-                    maximumTrackTintColor={colors.border}
-                    thumbTintColor={colors.green}
-                  />
-                </View>
-                <View style={styles.modalBtnRow}>
-                  <Pressable
-                    style={styles.modalCancel}
-                    onPress={() => setLogBook(null)}
-                    accessibilityRole="button"
-                    accessibilityLabel="Cancel progress update"
-                  >
-                    <Text style={styles.modalCancelText}>Cancel</Text>
-                  </Pressable>
-                  <Pressable
-                    style={[styles.modalSave, saving && { opacity: 0.5 }]}
-                    disabled={saving}
-                    onPress={saveLog}
-                    accessibilityRole="button"
-                    accessibilityState={{ disabled: saving, busy: saving }}
-                    accessibilityLabel={saving ? 'Saving progress' : 'Save progress'}
-                  >
-                    <Text style={styles.modalSaveText}>{saving ? 'Saving…' : 'Save'}</Text>
-                  </Pressable>
-                </View>
+                  <Text style={styles.menuItemText}>Book details</Text>
+                </Pressable>
+                <Pressable
+                  style={styles.menuItem}
+                  onPress={() => void setAside(menuBook)}
+                  accessibilityRole="button"
+                  accessibilityHint="Moves it to Up next in your Library and keeps your page"
+                >
+                  <Text style={styles.menuItemText}>Set aside (on hold or dropped)</Text>
+                  <Text style={styles.menuItemSub}>
+                    Leaves Tonight and moves to Up next. Your place, page {menuBook.currentPage}, is kept.
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.menuItem, styles.menuCancel]}
+                  onPress={() => setMenuBook(null)}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.menuCancelText}>Cancel</Text>
+                </Pressable>
               </>
             )}
           </Pressable>
         </Pressable>
       </Modal>
-    </ScrollView>
+    </View>
   );
 }
 
-const createStyles = (colors: ThemeColors) => StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.bg },
-  pageContent: { paddingBottom: 96 },
-  paceRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingTop: 16,
-  },
-  paceText: { color: colors.textDim, fontSize: 13, fontWeight: '600' },
-  tonightBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    minHeight: 48,
-    marginHorizontal: 16,
-    marginTop: 14,
-    paddingHorizontal: 16,
-    borderRadius: 12,
-    backgroundColor: colors.green,
-  },
-  tonightBtnText: { color: colors.onAccent, fontSize: 15, fontWeight: '700' },
-  tonightBtnArrow: { color: colors.onAccent, fontSize: 18, fontWeight: '700' },
-  section: { marginTop: 20, paddingHorizontal: 16 },
-  rowHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 10,
-  },
-  sectionLabel: {
-    fontSize: 13,
-    fontWeight: '700',
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-  },
-  seeAll: { color: colors.textDim, fontSize: 13, fontWeight: '600' },
-  hero: {
-    width: '100%',
-    flexDirection: 'row',
-    backgroundColor: colors.card,
-    borderRadius: 14,
-    padding: CARD_PAD,
-  },
-  heroGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  heroDesktop: { width: '49%', marginBottom: 0 },
-  heroCover: { width: 96, height: 144, borderRadius: 8, backgroundColor: colors.border },
-  heroBody: { flex: 1, marginLeft: 14, justifyContent: 'center' },
-  heroTitle: { color: colors.text, fontSize: 18, fontWeight: '700' },
-  heroAuthor: { color: colors.textDim, fontSize: 14, marginTop: 2 },
-  heroTrack: {
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.border,
-    marginTop: 12,
-  },
-  heroFill: { height: 6, borderRadius: 3, backgroundColor: colors.green },
-  heroMeta: { color: colors.textDim, fontSize: 12, marginTop: 6 },
-  logBtn: {
-    backgroundColor: colors.green,
-    borderRadius: 8,
-    paddingVertical: 8,
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    paddingHorizontal: 16,
-    marginTop: 10,
-  },
-  logBtnText: { color: colors.onAccent, fontWeight: '700', fontSize: 13 },
-  rowCard: {
-    flexDirection: 'row',
-    gap: GRID_GAP,
-    backgroundColor: colors.card,
-    borderRadius: 14,
-    padding: CARD_PAD,
-  },
-  thumb: {
-    borderRadius: 6,
-    backgroundColor: colors.card,
-  },
-  thumbPlaceholderText: {
-    color: colors.textDim,
-    fontSize: 12,
-    fontWeight: '600',
-    textAlign: 'center',
-  },
-  badge: {
-    position: 'absolute',
-    bottom: 4,
-    right: 4,
-    backgroundColor: colors.badgeBg,
-    borderRadius: 4,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
-  },
-  badgeText: { color: colors.orange, fontSize: 12, fontWeight: '700' },
-  yearStrip: {
-    marginTop: 24,
-    marginHorizontal: 16,
-    backgroundColor: colors.card,
-    borderRadius: 10,
-    paddingVertical: 12,
-    alignItems: 'center',
-  },
-  yearStripText: { color: colors.textDim, fontSize: 13, fontWeight: '600' },
-  empty: { alignItems: 'center', marginTop: 120, paddingHorizontal: 32 },
-  emptyTitle: { color: colors.text, fontSize: 18, fontWeight: '600' },
-  emptyText: { color: colors.textDim, fontSize: 14, marginTop: 8, textAlign: 'center' },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: colors.overlay,
-    justifyContent: 'flex-end',
-  },
-  modalCard: {
-    width: '100%',
-    maxWidth: 600,
-    alignSelf: 'center',
-    backgroundColor: colors.card,
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
-    padding: 20,
-    paddingBottom: 36,
-  },
-  modalTitle: { color: colors.text, fontSize: 17, fontWeight: '700' },
-  modalMeta: { color: colors.textDim, fontSize: 13, marginTop: 4 },
-  modalBtnRow: { flexDirection: 'row', gap: 12, marginTop: 8 },
-  modalCancel: {
-    flex: 1,
-    borderRadius: 8,
-    paddingVertical: 12,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  modalCancelText: { color: colors.text, fontWeight: '600' },
-  modalSave: {
-    flex: 1,
-    backgroundColor: colors.green,
-    borderRadius: 8,
-    paddingVertical: 12,
-    alignItems: 'center',
-  },
-  modalSaveText: { color: colors.onAccent, fontWeight: '700' },
-});
+const createStyles = (colors: ThemeColors) =>
+  StyleSheet.create({
+    screen: { flex: 1, backgroundColor: colors.bg },
+    backdrop: { position: 'absolute', top: 0, left: 0, right: 0, height: BACKDROP_HEIGHT, overflow: 'hidden' },
+    content: { width: '100%', maxWidth: CONTENT_MAX, alignSelf: 'center', paddingBottom: 40 },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'flex-end',
+      justifyContent: 'space-between',
+      paddingHorizontal: 20,
+    },
+    headerText: { flex: 1 },
+    date: { color: colors.textDim, fontSize: 13, fontWeight: '600' },
+    h1: { color: colors.text, fontSize: 30, fontWeight: '800', letterSpacing: -0.5, marginTop: 2 },
+    iconBtn: {
+      width: 44,
+      height: 44,
+      borderRadius: 22,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.primaryContainer,
+    },
+    carousel: { marginTop: 18, overflow: 'hidden' },
+    slot: {
+      position: 'absolute',
+      borderRadius: 6,
+      overflow: 'hidden',
+      backgroundColor: colors.card,
+      shadowColor: '#000',
+      shadowOpacity: 0.5,
+      shadowRadius: 18,
+      shadowOffset: { width: 0, height: 12 },
+      elevation: 10,
+    },
+    cover: { width: '100%', height: '100%' },
+    coverFallback: { color: colors.textDim, fontSize: 14, fontWeight: '700', textAlign: 'center' },
+    info: { alignItems: 'center', paddingHorizontal: 20, marginTop: 14 },
+    titleRow: { flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch' },
+    menuSpacer: { width: 44 },
+    title: {
+      flex: 1,
+      color: colors.text,
+      fontSize: 22,
+      fontWeight: '700',
+      textAlign: 'center',
+      lineHeight: 28,
+    },
+    menuBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+    menuDots: { color: colors.textDim, fontSize: 14, fontWeight: '800', letterSpacing: 1 },
+    author: { color: colors.textDim, fontSize: 14 },
+    track: {
+      width: 180,
+      height: 4,
+      borderRadius: 2,
+      backgroundColor: colors.border,
+      marginTop: 12,
+      overflow: 'hidden',
+    },
+    fill: { height: 4, backgroundColor: colors.text },
+    progress: { color: colors.textDim, fontSize: 13, marginTop: 6, fontWeight: '600' },
+    dots: { flexDirection: 'row', justifyContent: 'center', marginTop: 4 },
+    dotHit: { width: 26, height: 26, alignItems: 'center', justifyContent: 'center' },
+    dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.border },
+    dotActive: { width: 18, backgroundColor: colors.text },
+    primaryBtn: {
+      marginHorizontal: 20,
+      marginTop: 12,
+      height: 56,
+      borderRadius: 16,
+      backgroundColor: colors.text,
+      alignItems: 'center',
+      justifyContent: 'center',
+      alignSelf: 'stretch',
+    },
+    primaryBtnText: { color: colors.bg, fontSize: 17, fontWeight: '700' },
+    weekCard: {
+      marginHorizontal: 20,
+      marginTop: 14,
+      paddingHorizontal: 16,
+      paddingVertical: 12,
+      borderRadius: 16,
+      backgroundColor: colors.card,
+      borderWidth: 1,
+      borderColor: colors.border,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    weekTitle: { color: colors.text, fontSize: 15, fontWeight: '700' },
+    weekSub: { color: colors.textDim, fontSize: 13, marginTop: 2 },
+    bars: { flexDirection: 'row', alignItems: 'flex-end', gap: 6 },
+    barCol: { alignItems: 'center', gap: 4 },
+    bar: { width: 8, borderRadius: 3, backgroundColor: colors.textDim },
+    barToday: { backgroundColor: colors.text },
+    barEmpty: { backgroundColor: colors.border },
+    barLabel: { color: colors.textDim, fontSize: 10 },
+    yearRow: {
+      marginHorizontal: 20,
+      marginTop: 10,
+      minHeight: 46,
+      paddingHorizontal: 16,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: colors.border,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+    },
+    yearText: { color: colors.textDim, fontSize: 14, fontWeight: '600', flexShrink: 1 },
+    yearLink: { color: colors.text, fontSize: 14, fontWeight: '700' },
+    empty: { alignItems: 'center', paddingHorizontal: 32, paddingVertical: 60 },
+    emptyTitle: { color: colors.text, fontSize: 20, fontWeight: '700' },
+    emptyText: {
+      color: colors.textDim,
+      fontSize: 14,
+      lineHeight: 20,
+      textAlign: 'center',
+      marginTop: 8,
+      marginBottom: 8,
+    },
+    toast: {
+      position: 'absolute',
+      alignSelf: 'center',
+      maxWidth: '90%',
+      paddingHorizontal: 18,
+      paddingVertical: 11,
+      borderRadius: 22,
+      backgroundColor: colors.text,
+    },
+    toastText: { color: colors.bg, fontSize: 14, fontWeight: '700' },
+    menuOverlay: { flex: 1, backgroundColor: colors.overlay, justifyContent: 'flex-end', padding: 12 },
+    menuSheet: {
+      width: '100%',
+      maxWidth: 520,
+      alignSelf: 'center',
+      backgroundColor: colors.card,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 8,
+    },
+    menuTitle: {
+      color: colors.textDim,
+      fontSize: 13,
+      fontWeight: '700',
+      textAlign: 'center',
+      paddingVertical: 10,
+      paddingHorizontal: 12,
+    },
+    menuItem: {
+      minHeight: 52,
+      justifyContent: 'center',
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+    },
+    menuItemText: { color: colors.text, fontSize: 16, fontWeight: '600' },
+    menuItemSub: { color: colors.textDim, fontSize: 13, marginTop: 3, lineHeight: 18 },
+    menuCancel: { alignItems: 'center' },
+    menuCancelText: { color: colors.textDim, fontSize: 16, fontWeight: '700' },
+  });

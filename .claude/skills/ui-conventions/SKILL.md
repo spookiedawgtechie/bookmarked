@@ -29,6 +29,9 @@ On desktop, the Shelf uses the 1200px library canvas and wraps Currently Reading
 
 ## Navigation & data-flow patterns
 
+- **Tabs (Dec 2026 redesign): Tonight · Library · Stats.** `app/(tabs)/index.tsx` is the Tonight home: a cover carousel of books in progress (swipe or tap a side cover), a blurred-cover backdrop (`components/Fade*.tsx` fades it out; web uses a CSS gradient), and `components/LogSheet.tsx`, an in-app number pad that saves through `logProgress()` only. `app/(tabs)/library.tsx` merged the old Shelf sections and Search: filter chips + cover grid when the field is empty or under 3 characters, local matches above Open Library results when searching. `/tonight` now redirects to `/`; the evening auto-open was removed because Tonight is home.
+- **Set aside** (Tonight's ••• menu) = `setStatus(id, 'want')`, which keeps `current_page`; Library labels such books "Paused · p. N". There is no separate on-hold/dropped status — that would need a schema migration (owner declined it, Dec 2026).
+
 - expo-router file routing: `app/(tabs)/` = tab screens; dynamic routes `app/book/[id].tsx`, `app/list/[status].tsx`, `app/recap/[year].tsx`. New screens = new files; set titles with `<Stack.Screen options={{ title }} />` inside the file.
 - Screens get the DB with `useSQLiteContext()` and re-query on every focus: `useFocusEffect(useCallback(() => { getAllBooks(db).then(setBooks); }, [db]))`. **No caching, no global state** — the DB is the single source of truth; this is deliberate.
 - **Fixed-choice (enum) fields**: the canonical pattern is the status button row in `app/book/[id].tsx` — a `STATUSES` array of `{ value, label, accent }` mapped to flex-1 Pressables, active one filled with its accent color and black text. Reuse this for any new enum field (e.g. a physical/ebook/audiobook format picker); don't invent segmented controls or tap-to-cycle.

@@ -27,7 +27,7 @@ export default function TabsLayout() {
               }
             : null),
         },
-        tabBarActiveTintColor: colors.green,
+        tabBarActiveTintColor: colors.text,
         tabBarInactiveTintColor: colors.textDim,
         sceneStyle: { backgroundColor: colors.bg },
       }}
@@ -35,20 +35,22 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: 'Shelf',
-          tabBarAccessibilityLabel: 'Shelf',
+          title: 'Tonight',
+          headerShown: false,
+          tabBarAccessibilityLabel: 'Tonight',
           tabBarIcon: ({ color }) => (
-            <TabIcon name="shelf" color={color} />
+            <TabIcon name="tonight" color={color} />
           ),
         }}
       />
       <Tabs.Screen
-        name="search"
+        name="library"
         options={{
-          title: 'Search',
-          tabBarAccessibilityLabel: 'Search books',
+          title: 'Library',
+          headerShown: false,
+          tabBarAccessibilityLabel: 'Library and search',
           tabBarIcon: ({ color }) => (
-            <TabIcon name="search" color={color} />
+            <TabIcon name="shelf" color={color} />
           ),
         }}
       />

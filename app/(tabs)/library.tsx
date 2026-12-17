@@ -1,4 +1,4 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -11,17 +11,24 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { BookCover } from '../../components/BookCover';
 import { confirmDialog, notify } from '../../lib/alert';
 import {
   addBook,
   addBookCopy,
   applyEditionMetadata,
+  getAllBooks,
+  getAllReadingHistory,
   getOwnedWorkItems,
   type AddBookInput,
   type OwnedWorkItem,
 } from '../../lib/db';
+import { gridCoverWidth, libraryGridColumns } from '../../lib/layout';
+import { latestCompletedByBook } from '../../lib/readings';
+import type { Book } from '../../lib/types';
 import {
   looksLikeIsbn,
   normalizeIsbn,
@@ -31,10 +38,49 @@ import {
 import { useTheme, useThemedStyles, type ThemeColors } from '../../lib/theme';
 import { readableContentStyle } from '../../lib/layout';
 
-export default function Search() {
+type Filter = 'reading' | 'want' | 'read' | 'all';
+
+const FILTERS: { id: Filter; label: string }[] = [
+  { id: 'reading', label: 'Reading' },
+  { id: 'want', label: 'Up next' },
+  { id: 'read', label: 'Read' },
+  { id: 'all', label: 'All' },
+];
+
+const GRID_GAP = 12;
+
+function matchesQuery(book: Book, q: string): boolean {
+  const needle = q.toLowerCase();
+  return book.title.toLowerCase().includes(needle) || (book.author ?? '').toLowerCase().includes(needle);
+}
+
+function subtitle(book: Book): string {
+  if (book.status === 'reading') {
+    return book.totalPages
+      ? `${Math.round((book.currentPage / book.totalPages) * 100)}% · p. ${book.currentPage}`
+      : `p. ${book.currentPage}`;
+  }
+  if (book.status === 'want') {
+    // Set aside from Tonight: still "Up next", but the place is kept.
+    return book.currentPage > 0 ? `Paused · p. ${book.currentPage}` : 'Up next';
+  }
+  return book.rating !== null ? `★ ${book.rating}` : 'Read';
+}
+
+// Library: your books as a cover grid, plus Open Library search in the same
+// field (it replaces the old Shelf sections and Search tab).
+export default function Library() {
   const db = useSQLiteContext();
   const { colors } = useTheme();
   const styles = useThemedStyles(createStyles);
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const columns = libraryGridColumns(width);
+  const contentWidth = Math.min(width, 900);
+  const coverW = gridCoverWidth(contentWidth, columns, 32, GRID_GAP);
+  const [books, setBooks] = useState<Book[]>([]);
+  const [finished, setFinished] = useState<Book[]>([]);
+  const [filter, setFilter] = useState<Filter | null>(null);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
@@ -51,6 +97,14 @@ export default function Search() {
         grouped.set(item.olKey, [...(grouped.get(item.olKey) ?? []), item]);
       }
       setOwnedItems(grouped);
+    });
+    Promise.all([getAllBooks(db), getAllReadingHistory(db)]).then(([all, history]) => {
+      setBooks(all);
+      setFinished(
+        latestCompletedByBook(history.filter((b) => b.status === 'read' && b.finishedAt)).sort((a, b) =>
+          (b.finishedAt ?? '').localeCompare(a.finishedAt ?? '')
+        )
+      );
     });
   }, [db]);
 
@@ -162,19 +216,86 @@ export default function Search() {
     void addNewItem(item, false);
   }
 
+  const reading = books
+    .filter((b) => b.status === 'reading')
+    .sort((a, b) => (b.updatedAt ?? b.startedAt ?? '').localeCompare(a.updatedAt ?? a.startedAt ?? ''));
+  const want = books
+    .filter((b) => b.status === 'want')
+    // Paused books (a kept page) first, most recently set aside on top.
+    .sort((a, b) => Number(b.currentPage > 0) - Number(a.currentPage > 0) ||
+      (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
+  const lists: Record<Filter, Book[]> = {
+    reading,
+    want,
+    read: finished,
+    all: [...reading, ...want, ...books.filter((b) => b.status === 'read').sort((a, b) =>
+      (b.finishedAt ?? '').localeCompare(a.finishedAt ?? ''))],
+  };
+  const activeFilter: Filter = filter ?? (reading.length > 0 ? 'reading' : 'all');
+  const trimmed = query.trim();
+  const browsing = trimmed.length < 3;
+  const localMatches = trimmed.length > 0 ? lists.all.filter((b) => matchesQuery(b, trimmed)) : [];
+  const gridBooks = trimmed.length > 0 ? localMatches : lists[activeFilter];
+
+  function renderGrid(items: Book[]) {
+    return (
+      <View style={[styles.grid, { gap: GRID_GAP }]}>
+        {items.map((book) => (
+          <Pressable
+            key={`${book.id}:${book.readingId}`}
+            style={{ width: coverW }}
+            onPress={() => router.push({ pathname: '/book/[id]', params: { id: String(book.id) } })}
+            accessibilityRole="button"
+            accessibilityLabel={`${book.title}${book.author ? ` by ${book.author}` : ''}, ${subtitle(book)}`}
+          >
+            <View>
+              <BookCover
+                uri={book.coverUrl}
+                title={book.title}
+                style={[styles.gridCover, { width: coverW, height: Math.floor(coverW * 1.5) }]}
+                showTitleFallback
+                fallbackTextStyle={styles.gridFallback}
+                loading="lazy"
+              />
+              {book.status === 'reading' && book.totalPages ? (
+                <View style={styles.gridTrack}>
+                  <View
+                    style={[
+                      styles.gridFill,
+                      { width: `${Math.min(100, Math.round((book.currentPage / book.totalPages) * 100))}%` },
+                    ]}
+                  />
+                </View>
+              ) : null}
+            </View>
+            <Text style={styles.gridTitle} numberOfLines={1}>
+              {book.title}
+            </Text>
+            <Text style={styles.gridSub} numberOfLines={1}>
+              {subtitle(book)}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+    );
+  }
+
   return (
     <View style={styles.screen}>
-      <View style={[readableContentStyle, styles.content]}>
+      <View style={[readableContentStyle, styles.content, { paddingTop: insets.top + 16 }]}>
+        <Text style={styles.h1} accessibilityRole="header">
+          Library
+        </Text>
         <View style={styles.inputWrap}>
         <TextInput
           style={styles.input}
-          placeholder="Search title, author, or ISBN…"
+          placeholder="Your books, or find a new one…"
           placeholderTextColor={colors.textDim}
           value={query}
           onChangeText={setQuery}
           autoCorrect={false}
           autoCapitalize="none"
-          accessibilityLabel="Search Open Library by title, author, or ISBN"
+          accessibilityLabel="Search your books, or Open Library by title, author, or ISBN"
         />
         {query.length > 0 && (
           <Pressable
@@ -188,6 +309,50 @@ export default function Search() {
           </Pressable>
         )}
         </View>
+        {browsing ? (
+          <>
+            {trimmed.length === 0 && (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.chipScroll}
+                contentContainerStyle={styles.chips}
+              >
+                {FILTERS.map((f) => {
+                  const active = f.id === activeFilter;
+                  return (
+                    <Pressable
+                      key={f.id}
+                      style={[styles.chip, active && styles.chipActive]}
+                      onPress={() => setFilter(f.id)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={`${f.label}, ${lists[f.id].length}`}
+                    >
+                      <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                        {f.label} <Text style={styles.chipCount}>{lists[f.id].length}</Text>
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            )}
+            <ScrollView contentContainerStyle={{ paddingBottom: 96 }} keyboardShouldPersistTaps="handled">
+              {gridBooks.length === 0 ? (
+                <Text style={styles.empty}>
+                  {trimmed.length > 0
+                    ? 'None of your books match. Keep typing to search Open Library.'
+                    : books.length === 0
+                      ? 'Your library is empty. Search above to add your first book.'
+                      : 'Nothing here yet.'}
+                </Text>
+              ) : (
+                renderGrid(gridBooks)
+              )}
+            </ScrollView>
+          </>
+        ) : (
+          <>
         {loading && <ActivityIndicator color={colors.green} style={{ marginTop: 24 }} />}
         {error && <Text style={styles.error}>{error}</Text>}
         {!loading && !error && query.trim().length >= 3 && results.length === 0 && (
@@ -201,6 +366,16 @@ export default function Search() {
           data={results}
           keyExtractor={(item) => `${item.key}:${item.editionKey ?? item.isbn ?? 'work'}`}
           contentContainerStyle={{ paddingBottom: 96 }}
+          keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={
+            localMatches.length > 0 ? (
+              <View style={styles.localBlock}>
+                <Text style={styles.sectionLabel}>In your library</Text>
+                {renderGrid(localMatches)}
+                <Text style={[styles.sectionLabel, styles.sectionGap]}>Add from Open Library</Text>
+              </View>
+            ) : null
+          }
           renderItem={({ item }) => {
           const copies = ownedItems.get(item.key) ?? [];
           const owned = copies.length > 0;
@@ -267,6 +442,8 @@ export default function Search() {
           );
           }}
         />
+          </>
+        )}
       </View>
       <Modal
         visible={copyChoice !== null}
@@ -401,7 +578,46 @@ export default function Search() {
 const createStyles = (colors: ThemeColors) => StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   content: { flex: 1, paddingHorizontal: 16 },
+  h1: { color: colors.text, fontSize: 30, fontWeight: '800', letterSpacing: -0.5 },
   inputWrap: { marginTop: 12, marginBottom: 12, justifyContent: 'center' },
+  chipScroll: { flexGrow: 0, flexShrink: 0, minHeight: 36, marginBottom: 14 },
+  chips: { gap: 8 },
+  chip: {
+    height: 36,
+    paddingHorizontal: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.border,
+    justifyContent: 'center',
+  },
+  chipActive: { backgroundColor: colors.text, borderColor: colors.text },
+  chipText: { color: colors.text, fontSize: 14, fontWeight: '700' },
+  chipTextActive: { color: colors.bg },
+  chipCount: { fontWeight: '500', opacity: 0.65 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap' },
+  gridCover: { borderRadius: 4, backgroundColor: colors.card },
+  gridFallback: { color: colors.textDim, fontSize: 11, fontWeight: '700', textAlign: 'center' },
+  gridTrack: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 4,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+  },
+  gridFill: { height: 4, backgroundColor: colors.text },
+  gridTitle: { color: colors.text, fontSize: 12, fontWeight: '700', marginTop: 6 },
+  gridSub: { color: colors.textDim, fontSize: 11, marginTop: 1 },
+  localBlock: { marginBottom: 12 },
+  sectionLabel: {
+    color: colors.textDim,
+    fontSize: 13,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+    textTransform: 'uppercase',
+    marginBottom: 10,
+  },
+  sectionGap: { marginTop: 20 },
   input: {
     backgroundColor: colors.card,
     borderRadius: 10,
