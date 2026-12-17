@@ -19,9 +19,13 @@ export async function shareFile(input: {
   if (Platform.OS === 'web') {
     // On mobile browsers (iOS PWA especially) sharing a real File keeps the
     // filename and type; anchor download is the desktop fallback.
+    // Decode base64 directly: fetch('data:...') is blocked by the production
+    // CSP (connect-src has no data:), which made every web poster share fail.
     const blob = content
       ? new Blob([content], { type: mimeType })
-      : await (await fetch(`data:${mimeType};base64,${base64}`)).blob();
+      : new Blob([Uint8Array.from(atob(base64 ?? ''), (char) => char.charCodeAt(0))], {
+          type: mimeType,
+        });
     const file = new File([blob], filename, { type: mimeType });
     if (navigator.canShare?.({ files: [file] })) {
       try {
