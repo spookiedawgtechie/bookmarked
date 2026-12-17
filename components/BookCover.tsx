@@ -9,6 +9,7 @@ import {
   type TextStyle,
 } from 'react-native';
 import { coverRequestUrl } from '../lib/openlibrary';
+import { perfMark } from '../lib/perf';
 import { useThemedStyles, type ThemeColors } from '../lib/theme';
 
 type BookCoverProps = Omit<ImageProps, 'source' | 'style' | 'onError'> & {
@@ -58,8 +59,13 @@ export function BookCover({
       style={style}
       contentFit={imageProps.contentFit ?? 'cover'}
       cachePolicy={imageProps.cachePolicy ?? 'memory-disk'}
+      // expo-image defaults to loading="lazy" on web, which lets the browser
+      // postpone even on-screen covers until after layout/idle. Most covers
+      // here are above the fold, so load eagerly unless a long grid opts out.
+      loading={imageProps.loading ?? 'eager'}
       recyclingKey={requestUri}
       onLoad={(event) => {
+        perfMark('cover:first-loaded');
         imageProps.onLoad?.(event);
         onSettled?.();
       }}

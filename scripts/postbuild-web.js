@@ -61,7 +61,20 @@ const cacheVersion = crypto
   .digest('hex')
   .slice(0, 12);
 
+// Service worker strategy (measured 2026-12, see .claude/audits perf report):
+// - App shell: cache-first. Every file name is content-hashed and the shell is
+//   precached on install, so the network adds latency without adding freshness.
+//   A new deploy installs a new worker (byte-different sw.js) which takes over
+//   and serves the new shell on the next launch.
+// - Open Library cover images: cache-first in a separate cache that survives
+//   deploys. A cover URL names an immutable image ID, while the network path is
+//   two redirects plus archive.org unpacking a zip (1-3.5 s per cover, HTTP
+//   cache only 3 h). Covers are fetched in CORS mode so the cached copy can
+//   also satisfy html2canvas's CORS requests when rendering recap posters.
+// - Other Open Library API calls: network-first with offline fallback.
 const serviceWorker = `const CACHE = 'bookmarked-${cacheVersion}';
+const COVER_CACHE = 'bookmarked-covers-v1';
+const MAX_COVERS = 800;
 const PRECACHE = ${JSON.stringify(precache)};
 
 self.addEventListener('install', (event) => {
@@ -70,12 +83,44 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('activate', (event) => {
+  // Keep the previous shell cache as well: a page that launched on the old
+  // version may still request its own hashed files after this worker takes over.
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((key) => key.startsWith('bookmarked-') && key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) => {
+        const shells = keys.filter((key) => key.startsWith('bookmarked-') && key !== COVER_CACHE && key !== CACHE);
+        return Promise.all(shells.slice(0, -1).map((key) => caches.delete(key)));
+      })
       .then(() => self.clients.claim())
   );
 });
+
+function isCoverImage(url) {
+  return url.hostname === 'covers.openlibrary.org' && url.pathname.startsWith('/b/');
+}
+
+async function trimCovers(cache) {
+  const keys = await cache.keys();
+  // Cache keys come back in insertion order: drop the oldest beyond the cap.
+  await Promise.all(keys.slice(0, Math.max(0, keys.length - MAX_COVERS)).map((key) => cache.delete(key)));
+}
+
+async function coverResponse(request) {
+  const cache = await caches.open(COVER_CACHE);
+  const cached = await cache.match(request.url);
+  if (cached) return cached;
+  try {
+    const response = await fetch(request.url, { mode: 'cors', credentials: 'omit' });
+    if (response.ok) {
+      await cache.put(request.url, response.clone());
+      trimCovers(cache).catch(() => {});
+    }
+    return response;
+  } catch (error) {
+    // CORS-mode failure on an unusual redirect: fall back to the page's own request.
+    return fetch(request);
+  }
+}
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
@@ -84,14 +129,20 @@ self.addEventListener('fetch', (event) => {
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((response) => {
+      caches.match('/index.html').then((cached) =>
+        cached ||
+        fetch(request).then((response) => {
           const copy = response.clone();
           caches.open(CACHE).then((cache) => cache.put('/index.html', copy));
           return response;
         })
-        .catch(() => caches.match('/index.html'))
+      )
     );
+    return;
+  }
+
+  if (isCoverImage(url)) {
+    event.respondWith(coverResponse(request));
     return;
   }
 

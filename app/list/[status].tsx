@@ -149,6 +149,7 @@ export default function StatusList() {
                   uri={b.coverUrl}
                   title={b.title}
                   style={[styles.cover, coverSize]}
+                  loading="lazy"
                   showTitleFallback
                   fallbackTextStyle={styles.placeholderText}
                 />
