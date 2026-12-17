@@ -1,13 +1,7 @@
 import { Tabs } from 'expo-router';
-import { SymbolView, type SymbolViewProps } from 'expo-symbols';
-import { Platform, type ColorValue } from 'react-native';
+import { Platform } from 'react-native';
+import { TabIcon } from '../../components/TabIcon';
 import { useTheme } from '../../lib/theme';
-
-type TabSymbol = SymbolViewProps['name'];
-
-function TabIcon({ name, color }: { name: TabSymbol; color: ColorValue }) {
-  return <SymbolView name={name} size={22} tintColor={color} />;
-}
 
 export default function TabsLayout() {
   const { colors } = useTheme();
@@ -44,7 +38,7 @@ export default function TabsLayout() {
           title: 'Shelf',
           tabBarAccessibilityLabel: 'Shelf',
           tabBarIcon: ({ color }) => (
-            <TabIcon name={{ ios: 'books.vertical', android: 'library_books', web: 'library_books' }} color={color} />
+            <TabIcon name="shelf" color={color} />
           ),
         }}
       />
@@ -54,7 +48,7 @@ export default function TabsLayout() {
           title: 'Search',
           tabBarAccessibilityLabel: 'Search books',
           tabBarIcon: ({ color }) => (
-            <TabIcon name={{ ios: 'magnifyingglass', android: 'search', web: 'search' }} color={color} />
+            <TabIcon name="search" color={color} />
           ),
         }}
       />
@@ -64,7 +58,7 @@ export default function TabsLayout() {
           title: 'Stats',
           tabBarAccessibilityLabel: 'Reading statistics',
           tabBarIcon: ({ color }) => (
-            <TabIcon name={{ ios: 'chart.bar', android: 'bar_chart', web: 'bar_chart' }} color={color} />
+            <TabIcon name="stats" color={color} />
           ),
         }}
       />
