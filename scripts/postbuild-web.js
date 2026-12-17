@@ -129,7 +129,9 @@ self.addEventListener('fetch', (event) => {
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      caches.match('/index.html').then(async (cached) => {
+      // Look only in this version's cache: the previous version's cache is
+      // kept for in-flight pages and also holds an (old) /index.html.
+      caches.open(CACHE).then((cache) => cache.match('/index.html')).then(async (cached) => {
         // Browsers reject a redirected response for a navigation (some static
         // servers redirect /index.html to /). Re-wrap it; the stored headers,
         // including COOP/COEP for SQLite's SharedArrayBuffer, are kept.
