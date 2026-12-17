@@ -9,10 +9,10 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { captureRef } from 'react-native-view-shot';
 import { BookCover } from '../../components/BookCover';
 import { RECAP_NAME_KEY } from '../../components/PersonalizationSettings';
 import { notify } from '../../lib/alert';
+import { loadViewShot } from '../../lib/capture';
 import { getAllReadingHistory, getAllSessions, getAppSetting } from '../../lib/db';
 import { formatDateShort, plural } from '../../lib/format';
 import { readableContentStyle } from '../../lib/layout';
@@ -171,6 +171,11 @@ export default function Recap() {
   }, []);
 
   useEffect(() => {
+    // Fetch the poster renderer now so Share does not wait on a download.
+    loadViewShot().catch(() => {});
+  }, []);
+
+  useEffect(() => {
     let active = true;
     Promise.all([
       getAllReadingHistory(db),
@@ -284,6 +289,7 @@ export default function Recap() {
       await new Promise((resolve) =>
         setTimeout(resolve, Platform.OS === 'web' ? 150 : 300)
       );
+      const { captureRef } = await loadViewShot();
       const capture = await captureRef(shareCardRef, {
         format: 'png',
         quality: 1,
