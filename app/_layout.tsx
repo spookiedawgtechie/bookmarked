@@ -4,6 +4,7 @@ import { SQLiteProvider, useSQLiteContext } from 'expo-sqlite';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { EveningLaunch } from '../components/EveningLaunch';
 import { WhatsNewModal } from '../components/WhatsNewModal';
 import {
   ONBOARDING_COMPLETE_KEY,
@@ -295,10 +296,12 @@ function ThemedNavigator() {
           contentStyle: { backgroundColor: activeColors.bg },
         }}
       >
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+        <Stack.Screen name="(tabs)" options={{ headerShown: false, title: 'Bookmarked' }} />
         <Stack.Screen name="book/[id]" options={{ title: 'Book' }} />
+        <Stack.Screen name="tonight" options={{ title: 'Tonight' }} />
       </Stack>
       <StartupExperienceGate />
+      <EveningLaunch />
     </>
   );
 }

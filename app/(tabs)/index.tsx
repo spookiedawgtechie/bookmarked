@@ -258,6 +258,18 @@ export default function Shelf() {
       )}
 
       {reading.length > 0 && (
+        <Pressable
+          style={styles.tonightBtn}
+          onPress={() => router.push('/tonight')}
+          accessibilityRole="button"
+          accessibilityLabel="Tonight: log the page you reached"
+        >
+          <Text style={styles.tonightBtnText}>Tonight · log the page you reached</Text>
+          <Text style={styles.tonightBtnArrow}>→</Text>
+        </Pressable>
+      )}
+
+      {reading.length > 0 && (
         <View style={styles.section}>
           <RowHeader label="Currently Reading" accent={colors.green} />
           <View style={styles.heroGrid}>
@@ -406,6 +418,19 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingTop: 16,
   },
   paceText: { color: colors.textDim, fontSize: 13, fontWeight: '600' },
+  tonightBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 48,
+    marginHorizontal: 16,
+    marginTop: 14,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    backgroundColor: colors.green,
+  },
+  tonightBtnText: { color: colors.onAccent, fontSize: 15, fontWeight: '700' },
+  tonightBtnArrow: { color: colors.onAccent, fontSize: 18, fontWeight: '700' },
   section: { marginTop: 20, paddingHorizontal: 16 },
   rowHeader: {
     flexDirection: 'row',

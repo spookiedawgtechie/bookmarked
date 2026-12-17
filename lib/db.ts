@@ -370,6 +370,43 @@ export async function getAllBooks(db: SQLiteDatabase): Promise<Book[]> {
   return rows.map(rowToBook);
 }
 
+/**
+ * Physical copies whose latest reading entry is in progress, most recently
+ * active first. A narrow query for the Tonight quick-log screen, which must
+ * open fast and does not need the rest of the library.
+ */
+export async function getCurrentlyReading(db: SQLiteDatabase): Promise<Book[]> {
+  const rows = await db.getAllAsync<Record<string, unknown>>(
+    `${BOOK_SELECT}
+     WHERE readings.status = 'reading' AND readings.sequence = (
+       SELECT MAX(latest.sequence) FROM reading_entries AS latest
+       WHERE latest.library_item_id = items.id
+     )
+     ORDER BY updated_at DESC`
+  );
+  return rows.map(rowToBook);
+}
+
+/**
+ * Net pages logged per physical copy since `sinceIso` (positive deltas only,
+ * matching the stats rules). Used to show what was already logged today.
+ */
+export async function getPagesLoggedSince(
+  db: SQLiteDatabase,
+  sinceIso: string
+): Promise<Map<number, number>> {
+  const rows = await db.getAllAsync<{ book_id: number; pages: number }>(
+    `SELECT reading_entries.library_item_id AS book_id,
+            SUM(MAX(0, sessions.to_page - sessions.from_page)) AS pages
+     FROM sessions
+     JOIN reading_entries ON reading_entries.id = sessions.reading_entry_id
+     WHERE sessions.logged_at >= ?
+     GROUP BY reading_entries.library_item_id`,
+    sinceIso
+  );
+  return new Map(rows.map((row) => [row.book_id, row.pages]));
+}
+
 export async function getAllReadingHistory(db: SQLiteDatabase): Promise<Book[]> {
   const rows = await db.getAllAsync<Record<string, unknown>>(
     `${BOOK_SELECT}
