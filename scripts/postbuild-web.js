@@ -129,14 +129,20 @@ self.addEventListener('fetch', (event) => {
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      caches.match('/index.html').then((cached) =>
-        cached ||
-        fetch(request).then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put('/index.html', copy));
-          return response;
-        })
-      )
+      caches.match('/index.html').then(async (cached) => {
+        // Browsers reject a redirected response for a navigation (some static
+        // servers redirect /index.html to /). Re-wrap it; the stored headers,
+        // including COOP/COEP for SQLite's SharedArrayBuffer, are kept.
+        if (cached && cached.redirected) {
+          return new Response(await cached.blob(), { status: 200, headers: cached.headers });
+        }
+        return cached ||
+          fetch(request).then((response) => {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put('/index.html', copy));
+            return response;
+          });
+      })
     );
     return;
   }
